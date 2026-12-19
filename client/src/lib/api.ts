@@ -1,4 +1,9 @@
-const API_BASE = '/api';
+const RAW_ORIGIN = (
+  import.meta.env.VITE_API_URL ||
+  (import.meta.env.PROD ? 'https://smart-recycling-a8ze.onrender.com' : '')
+).replace(/\/+$/, '');
+
+const API_BASE = RAW_ORIGIN ? `${RAW_ORIGIN}/api` : '/api';
 
 export function getToken(): string | null {
   return localStorage.getItem('sr_token');
@@ -22,7 +27,8 @@ export async function apiFetch<T = any>(path: string, options: RequestInit = {})
     headers['Authorization'] = `Bearer ${token}`;
   }
 
-  const res = await fetch(`${API_BASE}${path}`, { ...options, headers });
+  const normalizedPath = path.startsWith('/') ? path : `/${path}`;
+  const res = await fetch(`${API_BASE}${normalizedPath}`, { ...options, headers });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     throw new Error(data.error || `Request failed (${res.status})`);
