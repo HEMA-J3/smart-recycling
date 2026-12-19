@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import fs from 'node:fs';
+import https from 'node:https';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { db } from '../db/database.js';
@@ -16,6 +17,45 @@ function getGeminiKey() {
 }
 
 /**
+ * Sends an HTTPS/1.1 POST request over IPv4 to avoid Node undici HTTP/2 & IPv6 socket drops.
+ */
+function postJsonIPv4(urlString, bodyObj, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const url = new URL(urlString);
+    const body = JSON.stringify(bodyObj);
+    const req = https.request(
+      {
+        hostname: url.hostname,
+        path: `${url.pathname}${url.search}`,
+        method: 'POST',
+        family: 4,
+        headers: {
+          'Content-Type': 'application/json',
+          'Content-Length': Buffer.byteLength(body)
+        }
+      },
+      res => {
+        const chunks = [];
+        res.on('data', chunk => chunks.push(chunk));
+        res.on('end', () => {
+          resolve({
+            status: res.statusCode || 502,
+            text: Buffer.concat(chunks).toString('utf8')
+          });
+        });
+      }
+    );
+
+    req.setTimeout(timeoutMs, () => {
+      req.destroy(new Error(`Request timed out after ${timeoutMs}ms`));
+    });
+    req.on('error', reject);
+    req.write(body);
+    req.end();
+  });
+}
+
+/**
  * Calls Gemini generateContent with per-attempt timeout and automatic fallback
  * across Flash models when a model experiences transient 503/429/network drops.
  */
@@ -25,22 +65,18 @@ async function callGemini(apiKey, payload, timeoutMs = 20000) {
 
   for (const model of GEMINI_MODELS) {
     try {
-      const response = await fetch(
+      const response = await postJsonIPv4(
         `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-          signal: AbortSignal.timeout(timeoutMs)
-        }
+        payload,
+        timeoutMs
       );
 
-      if (response.ok) {
-        return { ok: true, model, data: await response.json() };
+      if (response.status >= 200 && response.status < 300) {
+        return { ok: true, model, data: JSON.parse(response.text) };
       }
 
       lastStatus = response.status;
-      lastErrorText = await response.text();
+      lastErrorText = response.text;
       console.error(`Gemini ${model} error (${response.status}):`, lastErrorText.slice(0, 300));
 
       // Retry next model only on transient overload/rate-limit/unavailable errors
